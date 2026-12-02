@@ -56,11 +56,12 @@ jobs:
       - name: Verify frozen inputs
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C checker rev-parse HEAD)" = e7c32efb69779febbb136c4fcde065ccdd70a9ab
           test "$(git -C formal rev-parse HEAD)" = 9097e2f90e66d2f6244209cb1c07f7120d17ec53
           test "$(git -C checker hash-object statements/oeis-a280745.lean)" = 81ebc4d9e123fd41fe6d9391d576a9c0ef550b08
           test "$(git -C checker hash-object reductions/oeis-a280745.R1.lean)" = a43d21d723e8644897cfc5001a0d69aa34b63fff
-          printf '%s  %s\n' b1c618ac0116c466e4ec9b105e1452d9762108e8ba60379306cd00475b1c482b "$REDUCTION" 6e0d56424ed561b2dde2d7c07a177e082b09cac9d191c13b693f233299136e92 "$PROOF" | sha256sum -c -
+          printf '%s  %s\n' b1c618ac0116c466e4ec9b105e1452d9762108e8ba60379306cd00475b1c482b "$REDUCTION" f2458a1c72669a54696711c1606c01129c03965612c2e0edb67a616886172de0 "$PROOF" | sha256sum -c -
       - name: Install Lean 4.33.1
         run: |
           set -euo pipefail
@@ -111,3 +112,11 @@ jobs:
               sys.exit(f'Pinned checker did not accept {file} at the expected type')
           PY
           done
+      - name: Save both checker verdicts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oeis-a280745-verdicts
+          path: ${{ runner.temp }}/oeis-a280745.*.lean.verdict.json
+          if-no-files-found: warn
+          retention-days: 7

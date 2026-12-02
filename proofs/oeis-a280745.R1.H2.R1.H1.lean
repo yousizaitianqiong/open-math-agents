@@ -22,6 +22,7 @@ private theorem valid_swap {f : ℕ → ℕ} (hf : Valid f) {x y : ℕ}
     · simpa [h] using hy
     by_cases h' : f i = y
     · simpa [h'] using hx
+    change 0 < Equiv.swap x y (f i)
     rw [Equiv.swap_apply_of_ne_of_ne h h']
     exact hf.1 i hi
   · intro i j hi hj hij
