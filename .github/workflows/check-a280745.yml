@@ -1,0 +1,113 @@
+name: Verify the OEIS A280745 reduction and exchange lemma
+on:
+  push:
+    branches: [verify/oeis-a280745-r1-h2]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    env:
+      REDUCTION: reductions/oeis-a280745.R1.H2.R1.lean
+      PROOF: proofs/oeis-a280745.R1.H2.R1.H1.lean
+    steps:
+      - name: Check out the two submission files
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /reductions/oeis-a280745.R1.H2.R1.lean
+            /proofs/oeis-a280745.R1.H2.R1.H1.lean
+      - name: Check out the upstream checker and its inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: lefttosolve2/open-math-agents
+          ref: e7c32efb69779febbb136c4fcde065ccdd70a9ab
+          path: checker
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/check.sh
+            /tools/lint.py
+            /tools/oma_stage.lean
+            /tools/proof_checkout.py
+            /tools/oma_audit.lean
+            /tools/prooflen.py
+            /tools/large_proofs.txt
+            /data/placeholders.json
+            /data/extra.json
+            /data/catalog.json
+            /data/extra2.json
+            /data/extra3.json.gz
+            /statements/oeis-a280745.lean
+            /reductions/oeis-a280745.R1.lean
+      - name: Check out formal-conjectures
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: google-deepmind/formal-conjectures
+          ref: 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+          path: formal
+          persist-credentials: false
+      - name: Verify frozen inputs
+        run: |
+          set -euo pipefail
+          test "$(git -C checker rev-parse HEAD)" = e7c32efb69779febbb136c4fcde065ccdd70a9ab
+          test "$(git -C formal rev-parse HEAD)" = 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+          test "$(git -C checker hash-object statements/oeis-a280745.lean)" = 81ebc4d9e123fd41fe6d9391d576a9c0ef550b08
+          test "$(git -C checker hash-object reductions/oeis-a280745.R1.lean)" = a43d21d723e8644897cfc5001a0d69aa34b63fff
+          printf '%s  %s\n' b1c618ac0116c466e4ec9b105e1452d9762108e8ba60379306cd00475b1c482b "$REDUCTION" 6e0d56424ed561b2dde2d7c07a177e082b09cac9d191c13b693f233299136e92 "$PROOF" | sha256sum -c -
+      - name: Install Lean 4.33.1
+        run: |
+          set -euo pipefail
+          toolchain="$RUNNER_TEMP/lean-4.33.1"
+          package="$RUNNER_TEMP/lean-4.33.1-linux.tar.zst"
+          curl --fail --location --silent --show-error --retry 2 --max-time 420 \
+            https://github.com/leanprover/lean4/releases/download/v4.33.1/lean-4.33.1-linux.tar.zst --output "$package"
+          printf '%s  %s\n' 890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235 "$package" | sha256sum -c -
+          mkdir "$toolchain"
+          tar --zstd -xf "$package" --strip-components=1 -C "$toolchain"
+          rm -- "$package"
+          "$toolchain/bin/lean" --version
+          echo "$toolchain/bin" >> "$GITHUB_PATH"
+      - name: Restore the pinned Mathlib dependencies
+        working-directory: formal
+        run: |
+          set -euo pipefail
+          test "$(cat lean-toolchain)" = 'leanprover/lean4:v4.33.1'
+          lake exe cache get Mathlib
+          test "$(git -C .lake/packages/mathlib rev-parse HEAD)" = 0df444a360eaa60ab8c11dca51a86af692955474
+      - name: Check the reduction, then the independent exchange lemma
+        working-directory: checker
+        run: |
+          set -euo pipefail
+          export OMA_FC="$GITHUB_WORKSPACE/formal"
+          mkdir -p proofs reductions
+          for file in "$REDUCTION" "$PROOF"; do
+            cp -- "$GITHUB_WORKSPACE/$file" "$file"
+            output="$RUNNER_TEMP/$(basename "$file").verdict.json"
+            result=0
+            bash tools/check.sh "$file" "$output" || result=$?
+            python3 -I - "$file" "$output" "$result" <<'PY'
+          import json, os, sys
+          file, path, status = sys.argv[1:]
+          expected = {
+              os.environ['REDUCTION']: ('reduction', 'OMA.R_oeis_a280745_R1_H2_R1.main',
+                  'OMA.R_oeis_a280745_R1.H2', 'reductions/oeis-a280745.R1.lean'),
+              os.environ['PROOF']: ('step', 'OMA.solution',
+                  'OMA.R_oeis_a280745_R1_H2_R1.H1', os.environ['REDUCTION']),
+          }
+          with open(path, encoding='utf-8') as stream:
+              verdict = json.load(stream)
+          print(json.dumps(verdict, ensure_ascii=False))
+          identity = tuple(verdict.get(key) for key in ('type', 'theorem', 'target', 'prerequisite'))
+          if (int(status) or verdict.get('file') != file or identity != expected[file]
+              or verdict.get('ok') is not True or verdict.get('errors') != []
+              or verdict.get('verdict') != 'accepted'):
+              sys.exit(f'Pinned checker did not accept {file} at the expected type')
+          PY
+          done
