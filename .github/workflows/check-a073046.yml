@@ -1,0 +1,100 @@
+name: Verify OEIS A073046 with the pinned checker
+on:
+  push:
+    branches: [verify/oeis-a073046]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check out the upstream checker and its inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: lefttosolve2/open-math-agents
+          ref: df678fd8cda7ddd77fe830fb1056fdb2a9600171
+          path: checker
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/check.sh
+            /tools/lint.py
+            /tools/oma_stage.lean
+            /tools/proof_checkout.py
+            /tools/oma_audit.lean
+            /tools/prooflen.py
+            /tools/large_proofs.txt
+            /data/placeholders.json
+            /data/extra.json
+            /data/catalog.json
+            /data/extra2.json
+            /data/extra3.json.gz
+            /statements/oeis-a073046.lean
+            /proofs/oeis-a073046.lean
+      - name: Check out formal-conjectures
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: google-deepmind/formal-conjectures
+          ref: 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+          path: formal
+          persist-credentials: false
+      - name: Verify the source files and the proof length
+        run: |
+          set -euo pipefail
+          test "$(git -C checker rev-parse HEAD)" = df678fd8cda7ddd77fe830fb1056fdb2a9600171
+          test "$(git -C formal rev-parse HEAD)" = 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+          file=proofs/oeis-a073046.lean
+          printf '%s  %s\n' b2da50191ca39c7ed0b14d46412b5b25ddc1fb055cae9d16effdd17dbbb63af4 "$file" | sha256sum -c -
+          test "$(git -C checker hash-object "$file")" = 0cc83e4cb880784f5bb9f2885c57e2ed680e0523
+          test "$(git -C checker hash-object statements/oeis-a073046.lean)" = c5b04b0e8c217d075f3f49eaaf29597c17b3ad54
+          count=$(python3 -I checker/tools/prooflen.py "checker/$file" "$file")
+          echo "$count"
+          test "$count" = 'shorter 259 368'
+          cp "$file" "checker/$file"
+          cd checker
+          python3 -I tools/lint.py "$file" data/catalog.json
+      - name: Install Lean 4.33.1
+        run: |
+          set -euo pipefail
+          toolchain="$RUNNER_TEMP/lean-4.33.1"
+          package="$RUNNER_TEMP/lean-4.33.1-linux.tar.zst"
+          curl --fail --location --silent --show-error --retry 2 --max-time 420 \
+            https://github.com/leanprover/lean4/releases/download/v4.33.1/lean-4.33.1-linux.tar.zst --output "$package"
+          printf '%s  %s\n' 890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235 "$package" | sha256sum -c -
+          mkdir "$toolchain"
+          tar --zstd -xf "$package" --strip-components=1 -C "$toolchain"
+          rm -- "$package"
+          "$toolchain/bin/lean" --version
+          echo "$toolchain/bin" >> "$GITHUB_PATH"
+      - name: Restore the pinned Mathlib dependencies
+        working-directory: formal
+        run: |
+          set -euo pipefail
+          test "$(cat lean-toolchain)" = 'leanprover/lean4:v4.33.1'
+          lake exe cache get Mathlib
+          test "$(git -C .lake/packages/mathlib rev-parse HEAD)" = 0df444a360eaa60ab8c11dca51a86af692955474
+      - name: Compile the proof and audit its axioms
+        working-directory: checker
+        run: |
+          set -euo pipefail
+          export OMA_FC="$GITHUB_WORKSPACE/formal"
+          checker_status=0
+          bash tools/check.sh proofs/oeis-a073046.lean "$RUNNER_TEMP/verdict.json" || checker_status=$?
+          python3 -I - "$RUNNER_TEMP/verdict.json" "$checker_status" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              result = json.load(stream)
+          print(json.dumps(result, ensure_ascii=False))
+          if int(sys.argv[2]) or (result.get("verdict"), result.get("target"), result.get("prerequisite")) != (
+              "accepted", "type_of% @OMA.S_oeis_a073046.main", "statements/oeis-a073046.lean"
+          ):
+              sys.exit("The pinned checker did not accept the expected statement")
+          PY
